@@ -34,9 +34,21 @@ func (s *Scheduler) worker(workerID int) {
 	defer s.workersDone.Done()
 
 	for task := range s.taskChan {
-		_ = workerID // 阶段 4 暂不使用，后续可接日志或指标。
-		s.resultChan <- executeTask(context.Background(), task)
+		_ = workerID // 预留给日志或指标。
+		taskCtx, cancel := s.contextForTask(task)
+		s.resultChan <- executeTask(taskCtx, task)
+		cancel()
 	}
+}
+
+func (s *Scheduler) contextForTask(task *Task) (context.Context, context.CancelFunc) {
+	if task.Timeout > 0 {
+		// TODO(你手写): 用自己的话补充：为什么任务级 timeout 要从 rootCtx 派生？
+		return context.WithTimeout(s.rootCtx, task.Timeout)
+	}
+
+	// TODO(你手写): 用自己的话补充：没有 timeout 的任务为什么仍然要从 rootCtx 派生？
+	return context.WithCancel(s.rootCtx)
 }
 
 func executeTask(ctx context.Context, task *Task) (result TaskResult) {

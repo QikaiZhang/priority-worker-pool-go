@@ -19,7 +19,7 @@ var (
 )
 
 // Scheduler 统一托管任务调度需要的资源。
-// 阶段 4 已接入 Worker Pool 和结果收集。
+// 阶段 5 已接入任务超时和根 context 取消传播。
 type Scheduler struct {
 	// TODO(你手写): 用自己的话补充：为什么调度器需要保存最大 worker 数，而不是每次提交任务时临时决定？
 	maxWorkers int
@@ -33,7 +33,7 @@ type Scheduler struct {
 	// wakeDispatcher 用来唤醒空队列等待中的 dispatcher，避免空转消耗 CPU。
 	wakeDispatcher chan struct{}
 
-	// rootCtx 当前只负责停止 dispatcher；任务超时取消留到阶段 5。
+	// rootCtx 是全局取消根节点；阶段 6 会接入系统信号。
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
