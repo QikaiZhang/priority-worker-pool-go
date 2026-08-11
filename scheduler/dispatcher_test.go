@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -11,7 +12,7 @@ func TestSubmitQueuesTask(t *testing.T) {
 		t.Fatalf("NewScheduler returned error: %v", err)
 	}
 
-	if err := s.Submit(&Task{ID: "task-1", Priority: 1}); err != nil {
+	if err := s.Submit(&Task{ID: "task-1", Priority: 1, Handler: noopHandler}); err != nil {
 		t.Fatalf("Submit returned error: %v", err)
 	}
 
@@ -28,9 +29,9 @@ func TestDispatcherDeliversHighestPriorityTaskFirst(t *testing.T) {
 	defer s.StopDispatcher()
 
 	tasks := []*Task{
-		{ID: "middle", Priority: 5},
-		{ID: "highest", Priority: 1},
-		{ID: "lowest", Priority: 9},
+		{ID: "middle", Priority: 5, Handler: noopHandler},
+		{ID: "highest", Priority: 1, Handler: noopHandler},
+		{ID: "lowest", Priority: 9, Handler: noopHandler},
 	}
 	for _, task := range tasks {
 		if err := s.Submit(task); err != nil {
@@ -58,7 +59,7 @@ func TestDispatcherWaitsForSubmittedTask(t *testing.T) {
 
 	s.StartDispatcher()
 
-	if err := s.Submit(&Task{ID: "late-task", Priority: 1}); err != nil {
+	if err := s.Submit(&Task{ID: "late-task", Priority: 1, Handler: noopHandler}); err != nil {
 		t.Fatalf("Submit returned error: %v", err)
 	}
 
@@ -96,4 +97,8 @@ func readTask(t *testing.T, taskChan <-chan *Task) *Task {
 		t.Fatal("timed out waiting for dispatched task")
 		return nil
 	}
+}
+
+func noopHandler(ctx context.Context) (any, error) {
+	return nil, nil
 }

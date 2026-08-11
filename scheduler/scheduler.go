@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 )
 
@@ -12,10 +13,13 @@ var (
 
 	// ErrSchedulerStopped 表示调度器已经停止接收新任务。
 	ErrSchedulerStopped = errors.New("scheduler has stopped")
+
+	// ErrNilTaskHandler 表示任务没有可执行函数。
+	ErrNilTaskHandler = errors.New("task handler must not be nil")
 )
 
 // Scheduler 统一托管任务调度需要的资源。
-// 阶段 3 已接入 Submit、taskChan 和 Dispatcher。
+// 阶段 4 已接入 Worker Pool 和结果收集。
 type Scheduler struct {
 	// TODO(你手写): 用自己的话补充：为什么调度器需要保存最大 worker 数，而不是每次提交任务时临时决定？
 	maxWorkers int
@@ -33,10 +37,22 @@ type Scheduler struct {
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
+	// resultChan 承接 worker 执行后的结果。
+	resultChan chan TaskResult
+
+	// results 保存收集器聚合后的任务结果。
+	results   map[string]TaskResult
+	resultsMu sync.Mutex
+
 	dispatcherOnce    sync.Once
 	dispatcherDone    chan struct{}
 	lifecycleMu       sync.Mutex
 	dispatcherStarted bool
+
+	workersOnce   sync.Once
+	workersDone   sync.WaitGroup
+	collectorOnce sync.Once
+	collectorDone chan struct{}
 }
 
 // NewScheduler 创建调度器骨架，当前阶段不会启动 goroutine。
@@ -51,10 +67,13 @@ func NewScheduler(maxWorkers int) (*Scheduler, error) {
 		maxWorkers:     maxWorkers,
 		taskQueue:      NewPriorityQueue(),
 		taskChan:       make(chan *Task, maxWorkers),
+		resultChan:     make(chan TaskResult, maxWorkers),
 		wakeDispatcher: make(chan struct{}, 1),
 		rootCtx:        rootCtx,
 		rootCancel:     rootCancel,
+		results:        make(map[string]TaskResult),
 		dispatcherDone: make(chan struct{}),
+		collectorDone:  make(chan struct{}),
 	}, nil
 }
 
@@ -64,6 +83,10 @@ func (s *Scheduler) Submit(task *Task) error {
 	case <-s.rootCtx.Done():
 		return ErrSchedulerStopped
 	default:
+	}
+
+	if task != nil && task.Handler == nil {
+		return ErrNilTaskHandler
 	}
 
 	if err := s.taskQueue.Push(task); err != nil {
@@ -104,6 +127,18 @@ func (s *Scheduler) TaskChan() <-chan *Task {
 	return s.taskChan
 }
 
+// ResultsSnapshot 返回当前已收集结果的快照。
+func (s *Scheduler) ResultsSnapshot() map[string]TaskResult {
+	s.resultsMu.Lock()
+	defer s.resultsMu.Unlock()
+
+	results := make(map[string]TaskResult, len(s.results))
+	for taskID, result := range s.results {
+		results[taskID] = result
+	}
+	return results
+}
+
 // MaxWorkers 返回配置的 worker 上限。
 func (s *Scheduler) MaxWorkers() int {
 	return s.maxWorkers
@@ -112,6 +147,14 @@ func (s *Scheduler) MaxWorkers() int {
 // PendingCount 返回当前队列中的任务数量。
 func (s *Scheduler) PendingCount() int {
 	return s.taskQueue.Len()
+}
+
+// ResultCount 返回当前已收集的结果数量。
+func (s *Scheduler) ResultCount() int {
+	s.resultsMu.Lock()
+	defer s.resultsMu.Unlock()
+
+	return len(s.results)
 }
 
 func (s *Scheduler) dispatch() {
@@ -148,4 +191,8 @@ func (s *Scheduler) notifyDispatcher() {
 	case s.wakeDispatcher <- struct{}{}:
 	default:
 	}
+}
+
+func panicToError(value any) error {
+	return fmt.Errorf("task panic: %v", value)
 }
