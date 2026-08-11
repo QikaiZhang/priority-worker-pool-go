@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// TaskFunc 是 worker 后续会执行的任务函数签名。
-// 阶段 5 会用 ctx 实现超时和取消。
+// TaskFunc 是 worker 执行任务时调用的函数签名。
+// ctx 用于任务超时和全局取消传播。
 type TaskFunc func(ctx context.Context) (any, error)
 
 // Task 表示一个提交给调度器的任务。

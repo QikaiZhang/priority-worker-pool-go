@@ -19,7 +19,7 @@ var (
 )
 
 // Scheduler 统一托管任务调度需要的资源。
-// 阶段 5 已接入任务超时和根 context 取消传播。
+// 阶段 6 已接入完整优雅关闭生命周期。
 type Scheduler struct {
 	// TODO(你手写): 用自己的话补充：为什么调度器需要保存最大 worker 数，而不是每次提交任务时临时决定？
 	maxWorkers int
@@ -33,7 +33,10 @@ type Scheduler struct {
 	// wakeDispatcher 用来唤醒空队列等待中的 dispatcher，避免空转消耗 CPU。
 	wakeDispatcher chan struct{}
 
-	// rootCtx 是全局取消根节点；阶段 6 会接入系统信号。
+	// drainDispatcher 通知 dispatcher 排空队列后退出。
+	drainDispatcher chan struct{}
+
+	// rootCtx 是全局取消根节点。
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
@@ -48,6 +51,8 @@ type Scheduler struct {
 	dispatcherDone    chan struct{}
 	lifecycleMu       sync.Mutex
 	dispatcherStarted bool
+	acceptingTasks    bool
+	drainOnce         sync.Once
 
 	workersOnce   sync.Once
 	workersDone   sync.WaitGroup
@@ -64,16 +69,18 @@ func NewScheduler(maxWorkers int) (*Scheduler, error) {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 
 	return &Scheduler{
-		maxWorkers:     maxWorkers,
-		taskQueue:      NewPriorityQueue(),
-		taskChan:       make(chan *Task, maxWorkers),
-		resultChan:     make(chan TaskResult, maxWorkers),
-		wakeDispatcher: make(chan struct{}, 1),
-		rootCtx:        rootCtx,
-		rootCancel:     rootCancel,
-		results:        make(map[string]TaskResult),
-		dispatcherDone: make(chan struct{}),
-		collectorDone:  make(chan struct{}),
+		maxWorkers:      maxWorkers,
+		taskQueue:       NewPriorityQueue(),
+		taskChan:        make(chan *Task, maxWorkers),
+		resultChan:      make(chan TaskResult, maxWorkers),
+		wakeDispatcher:  make(chan struct{}, 1),
+		drainDispatcher: make(chan struct{}),
+		rootCtx:         rootCtx,
+		rootCancel:      rootCancel,
+		results:         make(map[string]TaskResult),
+		dispatcherDone:  make(chan struct{}),
+		acceptingTasks:  true,
+		collectorDone:   make(chan struct{}),
 	}, nil
 }
 
@@ -89,12 +96,25 @@ func (s *Scheduler) Submit(task *Task) error {
 		return ErrNilTaskHandler
 	}
 
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	if !s.acceptingTasks {
+		return ErrSchedulerStopped
+	}
+
 	if err := s.taskQueue.Push(task); err != nil {
 		return err
 	}
 
 	s.notifyDispatcher()
 	return nil
+}
+
+// Start 启动 dispatcher、worker pool 和结果收集器。
+func (s *Scheduler) Start() {
+	s.StartWorkers()
+	s.StartDispatcher()
 }
 
 // StartDispatcher 启动调度协程，把优先级队列中的任务送入 taskChan。
@@ -108,8 +128,9 @@ func (s *Scheduler) StartDispatcher() {
 	})
 }
 
-// StopDispatcher 停止 dispatcher。阶段 6 会把它升级为完整 Shutdown。
+// StopDispatcher 立即取消 rootCtx 并停止 dispatcher。
 func (s *Scheduler) StopDispatcher() {
+	s.stopAccepting()
 	s.rootCancel()
 
 	s.lifecycleMu.Lock()
@@ -173,6 +194,8 @@ func (s *Scheduler) dispatch() {
 			select {
 			case <-s.rootCtx.Done():
 				return
+			case <-s.drainDispatcher:
+				return
 			case <-s.wakeDispatcher:
 				continue
 			}
@@ -190,6 +213,28 @@ func (s *Scheduler) notifyDispatcher() {
 	select {
 	case s.wakeDispatcher <- struct{}{}:
 	default:
+	}
+}
+
+func (s *Scheduler) stopAccepting() {
+	s.lifecycleMu.Lock()
+	s.acceptingTasks = false
+	s.lifecycleMu.Unlock()
+}
+
+func (s *Scheduler) requestDrain() {
+	s.drainOnce.Do(func() {
+		close(s.drainDispatcher)
+		s.notifyDispatcher()
+	})
+}
+
+func waitForDone(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
